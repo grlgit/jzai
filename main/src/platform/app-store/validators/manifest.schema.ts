@@ -10,6 +10,8 @@ const panelSchema = z.object({
   name: i18nStringSchema,
   icon: z.string().optional(),
   groupName: z.string().optional(),
+  /** 「应用」入口中的分组（同一应用的面板按它分成几块显示，如「基础数据」「供应链」）；不写时与应用的其他未分组面板同一块 */
+  entryGroup: z.string().trim().min(1).max(40).optional(),
   sortOrder: z.number().int().optional(),
   permission: z.string().optional(),
   entryComponent: z.string().optional(),

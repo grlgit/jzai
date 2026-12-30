@@ -20,7 +20,8 @@ export interface ResourceGrant {
 /**
  * 通用资源授权（jz_resource_grants）。
  * 三路匹配语义与 AppGrantService.hasPermissionForPrincipal 对齐：
- * user 直授 / role 匹配 / department（直接或经 jz_department_members 间接）。
+ * user 直授 / role 匹配 / department（主体的 departmentIds，或用户的 jz_user_unit_ids：直属成员所在的节点及其组织祖先，
+ * 即授权给组织对其下全部部门的成员生效，授权给部门只含直属成员；组织架构重构 T4）。
  */
 @Injectable()
 export class ResourceGrantService {
@@ -96,7 +97,7 @@ export class ResourceGrantService {
             OR (g.target_type='role' AND g.target_id = ANY($4::text[]))
             OR (g.target_type='department' AND (
                  g.target_id = ANY($6::text[])
-                 OR g.target_id IN (SELECT dm.department_id FROM jz_department_members dm WHERE dm.user_id=$3))) )
+                 OR g.target_id IN (SELECT jz_user_unit_ids($3)))) )
        LIMIT 1`,
       [t, id, p.userId, [...p.roleIds], subId ? ['', subId] : [''], [...p.departmentIds]],
     );
@@ -113,7 +114,7 @@ export class ResourceGrantService {
             OR (g.target_type='role' AND g.target_id = ANY($3::text[]))
             OR (g.target_type='department' AND (
                  g.target_id = ANY($4::text[])
-                 OR g.target_id IN (SELECT dm.department_id FROM jz_department_members dm WHERE dm.user_id=$2))) )`,
+                 OR g.target_id IN (SELECT jz_user_unit_ids($2)))) )`,
       [t, p.userId, [...p.roleIds], [...p.departmentIds]],
     );
     return new Set(res.rows.map(r => r.resource_id));
@@ -132,7 +133,7 @@ export class ResourceGrantService {
             OR (g.target_type='role' AND g.target_id = ANY($4::text[]))
             OR (g.target_type='department' AND (
                  g.target_id = ANY($5::text[])
-                 OR g.target_id IN (SELECT dm.department_id FROM jz_department_members dm WHERE dm.user_id=$3))) )`,
+                 OR g.target_id IN (SELECT jz_user_unit_ids($3)))) )`,
       [t, id, p.userId, [...p.roleIds], [...p.departmentIds]],
     );
     const subs = new Set<string>(res.rows.map(r => r.sub_id));

@@ -16,6 +16,7 @@ export interface PanelMessage {
   metadata?: {
     replace?: boolean;     // 是否替换现有数据
     sequence?: number;     // 消息序号
+    open?: boolean;        // MC22：要求宿主切到目标面板（来源须为面板绑定的智能体）
   };
 }
 

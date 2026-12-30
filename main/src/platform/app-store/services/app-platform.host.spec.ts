@@ -11,6 +11,7 @@ import { AppAuditService } from './app-audit.service';
 import { AppGrantService } from './app-grant.service';
 import { AppPlatformService, PERMISSION_HOLDERS_LIMIT, USER_MANAGERS_LIMIT } from './app-platform.service';
 import { AppUninstallService } from './app-uninstall.service';
+import { POST_061_MIN_SCHEMA } from '../../org/org-test-db';
 
 const SUITE = 'io.jzai.esuite';
 const HOSTED = [`hosted-by:${SUITE}`];
@@ -60,14 +61,14 @@ describe('T-P-02 appstore:host 门控', () => {
     expect(platform.buildFacade({ appId: 'com.acme.suite', platformCapabilities: ['appstore:host'] } as any)).toBeUndefined();
   });
 
-  it('只声明 appstore:host 也能取得门面；十三个方法可被独立进程运行时代理（两层路径；MC19 加了开放接口凭据的四个）', () => {
+  it('只声明 appstore:host 也能取得门面；十五个方法可被独立进程运行时代理（两层路径；MC19 加了开放接口凭据的四个，组织架构 T5 加了组织树与任职）', () => {
     const { platform } = makePlatform({ apps: [] });
     const facade = platform.buildFacade({ appId: SUITE, platformCapabilities: ['appstore:host'] } as any);
     expect(Object.keys(facade!)).toEqual(['host']);
     expect(listPlatformMethods(facade).sort()).toEqual([
-      'host.createOpenCredential', 'host.getAppPermissions', 'host.getUserProfile', 'host.listHostedApps',
+      'host.createOpenCredential', 'host.getAppPermissions', 'host.getOrgTree', 'host.getUserProfile', 'host.listHostedApps',
       'host.listOpenCredentials',
-      'host.listOrgUsers', 'host.listPermissionHolders', 'host.listUserManagerChains', 'host.listUserManagers',
+      'host.listOrgUsers', 'host.listPermissionHolders', 'host.listUserAssignments', 'host.listUserManagerChains', 'host.listUserManagers',
       'host.revokeOpenCredential', 'host.rotateOpenCredential',
       'host.searchOrg', 'host.uninstallApp',
     ]);
@@ -121,8 +122,11 @@ describe('T-P-02 用户与权限（桩）', () => {
           const u = users[params[0]];
           return { rows: u ? [{ id: params[0], ...u }] : [] };
         }
-        if (sql.includes('FROM jz_department_members WHERE user_id')) {
-          return { rows: (depts[params[0]] ?? []).map(d => ({ department_id: d })) };
+        if (sql.includes('FROM jz_department_members m')) {
+          // 组织架构重构 T4：带节点类型与组织（ORG 开头的为组织节点）
+          const ds = depts[params[0]] ?? [];
+          const orgIds = ds.filter(d => d.startsWith('ORG'));
+          return { rows: ds.map(d => ({ department_id: d, kind: d.startsWith('ORG') ? 'org' : 'dept', org_ids: orgIds })) };
         }
         return { rows: [] };
       }),
@@ -133,9 +137,15 @@ describe('T-P-02 用户与权限（桩）', () => {
     const db = userDb({ u1: { name: '张三', role_id: 'r1', status: 'active', permissions: ['chat:use', 'kb:read'] } }, { u1: ['D1', 'D2'] });
     const { facade, audit } = makePlatform({ apps: [], db });
     await expect(facade.host!.getUserProfile('u1')).resolves.toEqual({
-      id: 'u1', name: '张三', roleId: 'r1', departmentIds: ['D1', 'D2'], permissions: ['chat:use', 'kb:read'],
+      id: 'u1', name: '张三', roleId: 'r1', departmentIds: ['D1', 'D2'], orgIds: [], permissions: ['chat:use', 'kb:read'],
     });
     expect(audit.log).toHaveBeenCalledWith(SUITE, 'host_get_user_profile', null, { userId: 'u1', found: true });
+  });
+
+  it('组织架构 T4：直属组织节点不算部门，放在 orgIds', async () => {
+    const db = userDb({ u1: { name: '张三', role_id: 'r1', status: 'active', permissions: [] } }, { u1: ['ORG1', 'D1'] });
+    const { facade } = makePlatform({ apps: [], db });
+    await expect(facade.host!.getUserProfile('u1')).resolves.toMatchObject({ departmentIds: ['D1'], orgIds: ['ORG1'] });
   });
 
   it('用户不存在或已停用 → getUserProfile 返回 null，getAppPermissions 返回 []', async () => {
@@ -213,7 +223,8 @@ describeDb('T-P-02 权限计算与持有人展开（PostgreSQL）', () => {
     permissions: [{ id: 'p1', default: 'none' }, { id: 'p2', default: 'none' }, { id: 'p3', default: 'none' }],
   }, HOSTED);
   const HOLD_APP = app('io.jzai.shell-hold', {
-    permissions: [{ id: 'p1', default: 'none' }, { id: 'p2', default: 'user' }, { id: 'pm', default: 'none' }],
+    permissions: [{ id: 'p1', default: 'none' }, { id: 'p2', default: 'user' }, { id: 'pm', default: 'none' },
+      { id: 'po', default: 'none' }, { id: 'pd', default: 'none' }],
   }, HOSTED);
 
   beforeAll(async () => {
@@ -226,6 +237,17 @@ describeDb('T-P-02 权限计算与持有人展开（PostgreSQL）', () => {
       CREATE TABLE jz_department_members (user_id text NOT NULL, department_id text NOT NULL, PRIMARY KEY (user_id, department_id));
       CREATE TABLE jz_app_grants (app_id text, permission_id text, target_type text, target_id text, level text,
         UNIQUE (app_id, permission_id, target_type, target_id));
+      -- 组织架构重构 T4：节点类型与 061 的 jz_user_unit_ids
+      CREATE TABLE jz_departments (id text PRIMARY KEY, parent_id text, kind text NOT NULL DEFAULT 'dept');
+      CREATE FUNCTION jz_user_unit_ids(p_user TEXT) RETURNS SETOF TEXT LANGUAGE sql STABLE AS $$
+        WITH RECURSIVE up(unit_id, direct) AS (
+          SELECT department_id, TRUE FROM jz_department_members WHERE user_id = p_user
+          UNION
+          SELECT d.parent_id, FALSE FROM up JOIN jz_departments d ON d.id = up.unit_id WHERE d.parent_id IS NOT NULL
+        )
+        SELECT DISTINCT up.unit_id FROM up JOIN jz_departments d ON d.id = up.unit_id WHERE up.direct OR d.kind = 'org'
+      $$;
+      INSERT INTO jz_departments VALUES ('ORG', NULL, 'org'), ('D1', 'ORG', 'dept'), ('D2', 'ORG', 'dept'), ('D21', 'D2', 'dept'), ('OTHER', NULL, 'org');
       INSERT INTO jz_roles VALUES ('user', '{chat:use}'), ('admin', '{sys:admin}'), ('r1', '{chat:use}'), ('rp', '{chat:use}'), ('rmany', '{}');
       -- C05、C06：up 直授 p1，所在角色 rp 授 p2；p3 无授权且 default 为 none；ua 为管理员
       INSERT INTO jz_users VALUES ('up', '权限用户', 'rp', 'active'), ('ua', '管理员', 'admin', 'active');
@@ -244,6 +266,10 @@ describeDb('T-P-02 权限计算与持有人展开（PostgreSQL）', () => {
       -- 截断：角色 rmany 的 501 名成员持有 pm
       INSERT INTO jz_users SELECT 'm' || lpad(g::text, 4, '0'), 'm', 'rmany', 'active' FROM generate_series(1, 501) g;
       INSERT INTO jz_app_grants VALUES ('io.jzai.shell-hold', 'pm', 'role', 'rmany', 'user');
+      -- 组织架构 T4：po 授组织 ORG（u5 在 D21、u6 是 ORG 直属成员、u7 在另一组织）；pd 授部门 D2（不含子部门 D21 的 u5）
+      INSERT INTO jz_users VALUES ('u5', '戊', 'user', 'active'), ('u6', '己', 'user', 'active'), ('u7', '庚', 'user', 'active');
+      INSERT INTO jz_department_members VALUES ('u5', 'D21'), ('u6', 'ORG'), ('u7', 'OTHER');
+      INSERT INTO jz_app_grants VALUES ('io.jzai.shell-hold', 'po', 'department', 'ORG', 'user'), ('io.jzai.shell-hold', 'pd', 'department', 'D2', 'user');
     `);
   }, 30000);
 
@@ -269,8 +295,18 @@ describeDb('T-P-02 权限计算与持有人展开（PostgreSQL）', () => {
 
   it('C07（真实表）：部门与角色权限', async () => {
     await expect(realPlatform().facade.host!.getUserProfile('u3')).resolves.toEqual({
-      id: 'u3', name: '丙', roleId: 'r1', departmentIds: ['D1'], permissions: ['chat:use'],
+      id: 'u3', name: '丙', roleId: 'r1', departmentIds: ['D1'], orgIds: ['ORG'], permissions: ['chat:use'],
     });
+    // 组织级岗位的人：直属组织节点，不算部门
+    await expect(realPlatform().facade.host!.getUserProfile('u6')).resolves.toMatchObject({ departmentIds: [], orgIds: ['ORG'] });
+  });
+
+  it('组织架构 T4：授权给组织展开为整棵子树的成员；授权给部门只含直属成员', async () => {
+    const host = realPlatform().facade.host!;
+    await expect(host.listPermissionHolders('io.jzai.shell-hold', 'po'))
+      .resolves.toEqual({ userIds: ['u2', 'u3', 'u5', 'u6'], truncated: false });
+    await expect(host.listPermissionHolders('io.jzai.shell-hold', 'pd'))
+      .resolves.toEqual({ userIds: ['u2'], truncated: false });
   });
 
   it('C10：直授、角色、部门展开后去重；不含停用的 u4 与无显式授权的管理员 u9', async () => {
@@ -302,15 +338,23 @@ describeDb('T-P-02 权限计算与持有人展开（PostgreSQL）', () => {
 
 describe('44 T-S3-09 listUserManagers（流程审批的升级）', () => {
   it('参数检查与上限；同一用户只取最先的一类上级（资料、部门负责人、上级部门负责人），去重；写审计', async () => {
-    const rows = [
-      { user_id: 'u1', manager: 'm1', rank: 1 },
-      { user_id: 'u1', manager: 'h1', rank: 2 },
-      { user_id: 'u2', manager: 'h1', rank: 2 },
-      { user_id: 'u2', manager: 'h2', rank: 2 },
-      { user_id: 'u2', manager: 'p1', rank: 3 },
-      { user_id: 'u3', manager: 'p1', rank: 3 },
-    ];
-    const db = { query: jest.fn(async () => ({ rows })) };
+    // 组织架构 T5：按查询分别给出资料上级、任职、所在部门、树与负责人。u1 有资料上级 m1（部门负责人 h1 不再看）；
+    // u2 在 D2（负责人 h1、h2）；u3 是 D3 的负责人，取上级 D0 的负责人 p1；u4 什么都没有
+    const db = {
+      query: jest.fn(async (sql: string) => {
+        if (sql.includes('FROM jz_user_profiles p JOIN jz_users mu')) return { rows: [{ user_id: 'u1', manager_id: 'm1' }] };
+        if (sql.includes('UNION SELECT head_user_id, id FROM jz_departments')) {
+          return { rows: [{ user_id: 'u1', unit: 'D1' }, { user_id: 'u2', unit: 'D2' }, { user_id: 'u3', unit: 'D3' }] };
+        }
+        if (sql.includes('SELECT id, parent_id FROM jz_departments')) {
+          return { rows: [{ id: 'D0', parent_id: null }, { id: 'D1', parent_id: 'D0' }, { id: 'D2', parent_id: 'D0' }, { id: 'D3', parent_id: 'D0' }] };
+        }
+        if (sql.includes('SELECT h.dept_id, h.user_id')) {
+          return { rows: [['D1', 'h1'], ['D2', 'h1'], ['D2', 'h2'], ['D3', 'u3'], ['D0', 'p1']].map(([dept_id, user_id]) => ({ dept_id, user_id })) };
+        }
+        return { rows: [] };
+      }),
+    };
     const { facade, audit } = makePlatform({ apps: [], db });
     await expect(facade.host!.listUserManagers('u1' as any)).rejects.toThrow('userIds must be an array of strings');
     await expect(facade.host!.listUserManagers(Array.from({ length: USER_MANAGERS_LIMIT + 1 }, (_, i) => `x${i}`))).rejects.toThrow(`At most ${USER_MANAGERS_LIMIT} users`);
@@ -344,6 +388,8 @@ describeDb('44 T-S3-09 listUserManagers（PostgreSQL）', () => {
       -- c 的资料中写了直属上级 m
       INSERT INTO jz_user_profiles VALUES ('a', NULL), ('c', 'm');
     `);
+    // 组织架构 T5：061 之后的列与表（这里没有岗位，按部门成员计算，结果与升级前相同）
+    await pool.query(POST_061_MIN_SCHEMA);
   }, 30000);
   afterAll(async () => {
     await pool?.end();
@@ -362,7 +408,7 @@ describe('48 T-W-02 组织查询（参数检查与审计，桩）', () => {
   it('listOrgUsers：至少一类条件；项数、层级与类型检查；条件原样作为参数；审计不含姓名', async () => {
     const db = { query: jest.fn(async () => ({ rows: [{ id: 'u1' }, { id: 'u2' }] })) };
     const { facade, audit } = makePlatform({ apps: [], db });
-    await expect(facade.host!.listOrgUsers({})).rejects.toThrow('At least one of userIds, roleIds, positions or departments is required');
+    await expect(facade.host!.listOrgUsers({})).rejects.toThrow('At least one of userIds, roleIds, positions, departments or orgs is required');
     await expect(facade.host!.listOrgUsers({ roleIds: 'r1' as any })).rejects.toThrow('roleIds must be an array');
     await expect(facade.host!.listOrgUsers({ roleIds: Array.from({ length: 101 }, (_, i) => `r${i}`) })).rejects.toThrow('At most 100 roleIds');
     await expect(facade.host!.listOrgUsers({ departments: [{ id: 'D1', up: 11 }] })).rejects.toThrow('departments[0].up must be an integer between 0 and 10');
@@ -370,7 +416,7 @@ describe('48 T-W-02 组织查询（参数检查与审计，桩）', () => {
     expect(db.query).not.toHaveBeenCalled();
     await expect(facade.host!.listOrgUsers({ roleIds: ['r1', 'r1'], positions: [' 销售总监 '], departments: [{ id: 'D1', includeSub: true, heads: true, up: 1 }], within: { departmentIds: ['D0'], includeSub: true } }))
       .resolves.toEqual({ userIds: ['u1', 'u2'], truncated: false });
-    expect((db.query.mock.calls[0] as any[])[1]).toEqual([[], ['r1'], ['销售总监'], JSON.stringify([{ id: 'D1', include_sub: true, heads: true, up: 1 }]), ['D0'], true, true, null]);
+    expect((db.query.mock.calls[0] as any[])[1]).toEqual([[], ['r1'], ['销售总监'], JSON.stringify([{ id: 'D1', include_sub: true, heads: true, up: 1 }]), ['D0'], true, true, null, []]);
     expect(audit.log).toHaveBeenCalledWith(SUITE, 'host_list_org_users', null, {
       userIds: 0, roleIds: ['r1'], positions: 1, departments: ['D1'], within: ['D0'], among: null, count: 2, truncated: false,
     });
@@ -417,6 +463,16 @@ describeDb('48 T-W-02 组织查询（PostgreSQL）', () => {
         ('s2', 'D11', 'member'), ('f1', 'D2', 'member'), ('oem', 'D11', 'member');
       INSERT INTO jz_user_profiles VALUES ('h1', '销售总监', NULL), ('h11', ' 组长 ', NULL), ('s1', '销售代表', NULL), ('s2', '销售代表', NULL),
         ('f1', '会计', 'm'), ('oem', '销售代表', NULL), ('boss', '', NULL);
+    `);
+    // 组织架构 T5：061 之后的形态——公司 D0 为组织；资料中的岗位文本按 061 的规则迁为岗位与主岗（每人只在一个部门，岗位建在该部门下）
+    await pool.query(POST_061_MIN_SCHEMA);
+    await pool.query(`
+      UPDATE jz_departments SET kind = 'org' WHERE id = 'D0';
+      UPDATE jz_departments SET org_id = 'D0';
+      INSERT INTO jz_positions (id, org_id, department_id, name) VALUES
+        ('P_DIR', 'D0', 'D1', '销售总监'), ('P_LEAD', 'D0', 'D11', '组长'), ('P_REP', 'D0', 'D11', '销售代表'), ('P_ACC', 'D0', 'D2', '会计');
+      INSERT INTO jz_position_members VALUES ('P_DIR', 'h1', true), ('P_LEAD', 'h11', true), ('P_REP', 's1', true), ('P_REP', 's2', true),
+        ('P_ACC', 'f1', true), ('P_REP', 'oem', true);
     `);
   }, 30000);
   afterAll(async () => {
@@ -470,7 +526,10 @@ describeDb('48 T-W-02 组织查询（PostgreSQL）', () => {
     const sales = await facade.host!.searchOrg({ kind: 'user', keyword: '销售' });
     // 按姓名排序（次序随数据库的排序规则，这里只比较集合）
     expect([sales.total, sales.items.map(i => i.id).sort()]).toEqual([2, ['h1', 's1']]);
-    expect(sales.items.find(i => i.id === 's1')).toEqual({ id: 's1', name: '销售甲', position: '销售代表', departmentIds: ['D11'], active: true });
+    expect(sales.items.find(i => i.id === 's1')).toEqual({
+      id: 's1', name: '销售甲', position: '销售代表', positions: [{ id: 'P_REP', name: '销售代表', isPrimary: true }],
+      departmentIds: ['D11'], orgIds: ['D0'], active: true,
+    });
     expect((await facade.host!.searchOrg({ kind: 'user', keyword: 'zhao' })).items.map(i => i.id)).toEqual(['h11']);
     const page = await facade.host!.searchOrg({ kind: 'user', limit: 2, offset: 2 });
     expect([page.total, page.items.length]).toEqual([6, 2]);
@@ -480,18 +539,30 @@ describeDb('48 T-W-02 组织查询（PostgreSQL）', () => {
     expect((await facade.host!.searchOrg({ kind: 'role', keyword: '_' })).items.map(i => i.id)).toEqual(['r_100%']);
     expect((await facade.host!.searchOrg({ kind: 'role', keyword: '%' })).items.map(i => i.id)).toEqual(['r_100%']);
     expect((await facade.host!.searchOrg({ kind: 'role', ids: ['sales'] })).items).toEqual([{ id: 'sales', name: '销售', description: '销售人员' }]);
-    // 部门：按排序号
+    // 部门：按排序号（组织架构 T5：带节点类型、所属组织与是否在用）
     expect((await facade.host!.searchOrg({ kind: 'department', keyword: '部' })).items).toEqual([
-      { id: 'D1', name: '销售部', parentId: 'D0' },
-      { id: 'D2', name: '财务部', parentId: 'D0' },
+      { id: 'D1', name: '销售部', parentId: 'D0', kind: 'dept', orgId: 'D0', active: true },
+      { id: 'D2', name: '财务部', parentId: 'D0', kind: 'dept', orgId: 'D0', active: true },
     ]);
-    // 岗位：在用的人去掉首尾空白后分组计数（停用与影子不计，空的不列）
+    // department 含组织节点；org 只有组织
+    expect((await facade.host!.searchOrg({ kind: 'department', keyword: '公司' })).items.map(i => [i.id, i.kind])).toEqual([['D0', 'org']]);
+    expect((await facade.host!.searchOrg({ kind: 'org' })).items).toEqual([
+      { id: 'D0', name: '公司', parentId: null, kind: 'org', orgId: 'D0', active: true, legalName: null },
+    ]);
+    // 岗位（组织架构 T5）：岗位表中在用的岗位，编号为岗位编号；人数只计在用、非影子的任职人
+    const pos = (id: string, name: string, departmentId: string, departmentName: string) =>
+      ({ id, name, orgId: 'D0', orgName: '公司', departmentId, departmentName, userCount: 1, active: true });
     expect((await facade.host!.searchOrg({ kind: 'position' })).items.sort((a, b) => (a.id < b.id ? -1 : 1))).toEqual([
-      { id: '会计', name: '会计', userCount: 1 },
-      { id: '组长', name: '组长', userCount: 1 },
-      { id: '销售代表', name: '销售代表', userCount: 1 },
-      { id: '销售总监', name: '销售总监', userCount: 1 },
-    ].sort((a, b) => (a.id < b.id ? -1 : 1)));
+      pos('P_ACC', '会计', 'D2', '财务部'),
+      pos('P_DIR', '销售总监', 'D1', '销售部'),
+      pos('P_LEAD', '组长', 'D11', '华东组'),
+      pos('P_REP', '销售代表', 'D11', '华东组'),
+    ]);
     expect(audit.log).toHaveBeenCalledWith(SUITE, 'host_search_org', null, { kind: 'position', keyword: null, ids: null, count: 4, total: 4 });
+    // 按编号取：旧条件中的岗位名称也能取到（legacy，id 为名称）
+    expect((await facade.host!.searchOrg({ kind: 'position', ids: ['P_ACC', '销售代表', '不存在'] })).items).toEqual([
+      pos('P_ACC', '会计', 'D2', '财务部'),
+      { id: '销售代表', name: '销售代表', userCount: 1, legacy: true, active: true },
+    ]);
   });
 });

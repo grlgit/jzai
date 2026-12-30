@@ -39,7 +39,8 @@ describe('T1.10 sidebar 双表判定', () => {
     expect(sidebarSql).toContain("rg.resource_type = 'panel'");
     expect(sidebarSql).toContain('rg.resource_id = p.id');
     expect(sidebarSql).toContain("(rg.sub_id = '' OR p.permission IS NULL OR rg.sub_id = p.permission)");
-    expect(sidebarSql).toContain('jz_department_members');
+    // 部门授权经 jz_user_unit_ids（直属节点与组织祖先，组织架构重构 T4）
+    expect(sidebarSql).toContain('jz_user_unit_ids($1)');
     // 过滤语义：普通用户第三方面板必须 grantRole 非空
     expect(items.map((i: any) => i.id)).toEqual(['p_legacy', 'p_new']);
   });

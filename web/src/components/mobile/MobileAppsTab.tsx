@@ -10,8 +10,9 @@
  */
 import { useState, useEffect, useRef } from 'react';
 import { useI18n } from '@/i18n';
-import { useAppEntries, appEntryPanelTitle, appDisplayName, appReadonlyHint, type AppEntry } from '@/hooks/useAppEntries';
+import { useAppEntries, appEntryPanelTitle, appReadonlyHint, type AppEntry } from '@/hooks/useAppEntries';
 import { DynamicPanelLoader, type PanelAgentMessage } from '@/components/DynamicPanelLoader';
+import { appEntryBlocks } from '@/lib/app-entries';
 
 interface SidebarPanelLike {
   id: string;
@@ -87,14 +88,15 @@ export default function MobileAppsTab({ panels, onPanelAgentMessage }: Props) {
     return () => window.removeEventListener('jianzhi:mobile-open-panel', handler);
   }, [apps, panels, locale]);
 
-  // APP × sidebar 可见面板交集，过滤 mobile.supported
+  // APP × sidebar 可见面板交集，过滤 mobile.supported；MC20：同一应用按分组分块（块标题「{应用名}-{分组}」）
   const groups = apps
-    .map(app => ({
+    .flatMap(app => appEntryBlocks(app).map(block => ({
       app,
-      entries: app.entryPanels
+      block,
+      entries: block.panels
         .map(p => ({ spec: p, sidebar: panels.find(sp => sp.id === p.id) }))
         .filter(x => x.sidebar?.mobile?.supported === true && x.sidebar.sourceAppId),
-    }))
+    })))
     .filter(g => g.entries.length > 0);
 
   return (
@@ -137,10 +139,10 @@ export default function MobileAppsTab({ panels, onPanelAgentMessage }: Props) {
             </div>
           ) : (
             <div className="space-y-3">
-              {groups.map(({ app, entries }) => (
-                <div key={app.appId} className="bg-white border border-gray-200 rounded-lg p-3">
+              {groups.map(({ app, block, entries }) => (
+                <div key={block.key} data-entry-group={block.group ?? ''} className="bg-white border border-gray-200 rounded-lg p-3">
                   <div className="flex items-baseline gap-1.5 mb-2">
-                    <span className="text-xs font-semibold text-gray-800 truncate">{appDisplayName(app.name, app.appId)}</span>
+                    <span className="text-xs font-semibold text-gray-800 truncate">{block.title}</span>
                     {app.version && <span className="text-[10px] text-gray-400 shrink-0">v{app.version}</span>}
                     {appReadonlyHint(app) && (
                       <span className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-1 shrink-0">只读</span>

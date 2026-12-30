@@ -27,10 +27,12 @@ import { AppGrantService } from './app-grant.service';
 import { AppOpenApiService, type OpenCredentialCreateInput, type OpenCredentialInfo, type OpenCredentialSecret } from './app-open-api.service';
 import { loadActiveUser, userPrincipalOf } from './active-user';
 import {
-  MANAGER_CHAIN_USERS_LIMIT, checkUserIds, listOrgUsers, managerChains, managersOf, searchOrg,
-  type OrgSearchQuery, type OrgSearchResult, type OrgUsers, type OrgUsersQuery,
+  MANAGER_CHAIN_USERS_LIMIT, checkUserIds, listOrgUsers, managerChains, managersOf, orgTree, searchOrg, userAssignments,
+  type ManagerChainOptions, type OrgSearchQuery, type OrgSearchResult, type OrgTree, type OrgUsers, type OrgUsersQuery,
 } from './host-org';
+import type { Assignment } from '../../org/org.types';
 import { AppConfigService } from '../../../config/app-config.service';
+import { DingTalkSsoService } from '../../sso/dingtalk-sso.service';
 import { TemporalNotEnabledError, resolveTemporalSettings } from '../../system/temporal-config';
 import type {
   SandboxArtifact, SandboxArtifactInput, SandboxBridgeHandler, SandboxHealth, SandboxInvokeRequest, SandboxInvokeResult,
@@ -143,14 +145,22 @@ export interface AppPlatformFacade {
      */
     listUserManagers(userIds: string[]): Promise<Record<string, string[]>>;
     /**
-     * 组织查询（企业套件 48 T-W-02，运行时流程的审批人规则）：按指定用户、角色、岗位（资料 position）、部门（成员或负责人，
-     * 可含下级部门、可先向上第 N 级）取并集，可再限定在某些部门内（within）；排除停用与 OEM 影子用户；按 id 排序最多 500 人
+     * 组织查询（企业套件 48 T-W-02，运行时流程的审批人规则；组织架构重构 T5）：按指定用户、角色、岗位（任职；岗位编号，旧条件的名称也认）、
+     * 部门（成员或负责人，可含下级部门、可先向上第 N 级）、组织（整棵子树的成员）取并集，可再限定在某些部门内（within，组织含整棵子树）；
+     * 排除停用与 OEM 影子用户；按 id 排序最多 500 人
      */
     listOrgUsers(query: OrgUsersQuery): Promise<OrgUsers>;
-    /** 第 1 至 depth 级上级（每一级同 listUserManagers；到顶或出现环时停止）；每次最多 100 个用户，depth 为 1 至 10 */
-    listUserManagerChains(userIds: string[], depth: number): Promise<Record<string, string[][]>>;
-    /** 按关键字查用户、角色、部门、岗位（分页，给出总数；用户排除停用的），或按编号取名称（用户带 active） */
+    /**
+     * 第 1 至 depth 级上级（每一级同 listUserManagers；到顶或出现环时停止）；每次最多 100 个用户，depth 为 1 至 10。
+     * opts.positionIds 按用户指定第一级用哪个岗位计算（发起人以某岗位发起时），缺省为主岗
+     */
+    listUserManagerChains(userIds: string[], depth: number, opts?: ManagerChainOptions): Promise<Record<string, string[][]>>;
+    /** 按关键字查用户、角色、部门（含组织节点）、组织、岗位（分页，给出总数；用户排除停用的），或按编号取名称（用户带 active） */
     searchOrg(query: OrgSearchQuery): Promise<OrgSearchResult>;
+    /** 组织与部门树（平铺，最多 5000 个节点）；orgId 给出时为该组织及其下全部节点（组织架构重构 T5） */
+    getOrgTree(opts?: { orgId?: string | null }): Promise<OrgTree>;
+    /** 一批账户的任职（岗位、部门、组织、是否主岗；主岗在前），每次最多 100 个（组织架构重构 T5） */
+    listUserAssignments(userIds: string[]): Promise<Record<string, Assignment[]>>;
     /**
      * MC19 应用开放接口：调用方自己的访问凭据（第三方凭它调用调用方 manifest.openApi.handlers 中的 handler）。
      * 须声明 openApi；scopeRef 为调用方自定的子范围（企业套件为用户应用码）；actorId 记入审计。
@@ -175,6 +185,16 @@ export interface AppPlatformFacade {
    * 只能管理 tags 含 `hosted-by:{调用方}` 的应用的制品；未启用时 prepare 与 invoke 抛 SANDBOX_NOT_ENABLED。
    * 经独立进程 RPC 调用时，onBridgeCall 的处理函数留在子进程，平台按需回调。
    */
+  /**
+   * 单点登录（platform:sso，MC21）：钉钉免登的状态、免登地址与用户绑定的钉钉账号（应用要发钉钉消息时用）。
+   * entryUrl 的 dingtalk 为真时为免登地址（{见智地址}/?dd=1&corpId=$CORPID$&panel=…&r=…，$CORPID$ 由钉钉替换），否则为普通深链；
+   * 没有设置见智地址时为以 / 开头的相对地址。没有启用钉钉免登时 externalId 照常查询已有的绑定
+   */
+  sso?: {
+    status(): Promise<{ dingtalk: { enabled: boolean; corpId: string | null } }>;
+    entryUrl(panelId?: string | null, route?: string | null, opts?: { dingtalk?: boolean }): Promise<string>;
+    externalId(userId: string, provider: 'dingtalk'): Promise<{ corpId: string; userid: string; unionid: string | null } | null>;
+  };
   sandbox?: {
     isEnabled(): Promise<boolean>;
     health(): Promise<SandboxHealth>;
@@ -210,7 +230,10 @@ export interface HostUserProfile {
   id: string;
   name: string;
   roleId: string | null;
+  /** 直属的部门（不含组织节点） */
   departmentIds: string[];
+  /** 所在的组织（直属成员所在的组织与所有组织祖先；组织架构重构 T4） */
+  orgIds: string[];
   permissions: string[];
 }
 
@@ -296,8 +319,10 @@ export class AppPlatformService {
           this.listPermissionHolders(caller, appId, permissionId, opts),
         listUserManagers: userIds => this.listUserManagers(caller, userIds),
         listOrgUsers: query => this.listOrgUsers(caller, query),
-        listUserManagerChains: (userIds, depth) => this.listUserManagerChains(caller, userIds, depth),
+        listUserManagerChains: (userIds, depth, opts) => this.listUserManagerChains(caller, userIds, depth, opts),
         searchOrg: query => this.searchOrg(caller, query),
+        getOrgTree: opts => this.getOrgTree(caller, opts),
+        listUserAssignments: userIds => this.listUserAssignments(caller, userIds),
         listOpenCredentials: opts => this.openApi().list(caller, opts ?? {}),
         createOpenCredential: (input, actorId) => this.openApi().create(caller, input, actorId),
         rotateOpenCredential: (id, actorId, graceHours) => this.openApi().rotate(caller, id, actorId, graceHours),
@@ -313,6 +338,29 @@ export class AppPlatformService {
           return { address: settings.address, namespace };
         },
         isEnabled: async () => this.temporalSettings().enabled,
+      };
+    }
+    if (caps.includes('platform:sso')) {
+      const caller = manifest.appId;
+      const sso = () => this.moduleRef.get(DingTalkSsoService, { strict: false });
+      facade.sso = {
+        status: async () => {
+          const s = await sso().publicStatus();
+          return { dingtalk: { enabled: s.enabled, corpId: s.corpId } };
+        },
+        entryUrl: async (panelId, route, opts) => {
+          if (opts?.dingtalk) return sso().entryUrl(panelId ?? null, route ?? null);
+          const base = (await sso().getSettings()).baseUrl.replace(/\/+$/, '');
+          if (!panelId) return `${base}/`;
+          if (!/^[A-Za-z0-9_-]{1,64}$/.test(panelId)) throw new Error('面板编号只能包含字母、数字、_ 与 -');
+          return `${base}/?panel=${encodeURIComponent(panelId)}${route && route.length <= 512 ? `&r=${encodeURIComponent(route)}` : ''}`;
+        },
+        externalId: async (userId, provider) => {
+          if (provider !== 'dingtalk') throw new Error(`不支持的身份提供方 ${provider}`);
+          const r = await sso().externalId(String(userId));
+          await this.audit().log(caller, 'host_sso_external_id', null, { provider, found: !!r });
+          return r;
+        },
       };
     }
     if (caps.includes('platform:sandbox')) {
@@ -413,13 +461,13 @@ export class AppPlatformService {
     const user = await loadActiveUser(this.db, userId);
     await this.audit().log(caller, 'host_get_user_profile', null, { userId, found: !!user });
     return user
-      ? { id: user.id, name: user.name, roleId: user.roleId, departmentIds: user.departmentIds, permissions: user.permissions }
+      ? { id: user.id, name: user.name, roleId: user.roleId, departmentIds: user.departmentIds, orgIds: user.orgIds, permissions: user.permissions }
       : null;
   }
 
   /**
    * 按 jz_app_grants 展开权限持有人：直授用户、角色成员（jz_users.role_id）、部门成员（jz_department_members，
-   * 只看直属成员，与 AppGrantService 的判定一致）。去重、排除停用用户；departmentIds 给出时只保留属于其中
+   * 授权给部门只看直属成员，授权给组织为整棵子树的成员，与 AppGrantService 的判定一致）。去重、排除停用用户；departmentIds 给出时只保留属于其中
    * 任一部门的用户（空数组即无人）。不看 default，管理员没有显式授权时不返回。
    */
   private async listPermissionHolders(
@@ -431,9 +479,14 @@ export class AppPlatformService {
     }
     const departmentIds = opts?.departmentIds ? [...opts.departmentIds] : null;
     const { rows } = await this.db.query(
-      `WITH g AS (
+      `WITH RECURSIVE g AS (
          SELECT target_type, target_id FROM jz_app_grants
          WHERE app_id = $1 AND permission_id = $2 AND level <> 'none'
+       ), org_units(id) AS (
+         -- 授权给组织：整棵子树（组织架构重构 T4）
+         SELECT d.id FROM jz_departments d JOIN g ON g.target_type = 'department' AND g.target_id = d.id WHERE d.kind = 'org'
+         UNION
+         SELECT d.id FROM jz_departments d JOIN org_units o ON d.parent_id = o.id
        ), holders AS (
          SELECT target_id AS user_id FROM g WHERE target_type = 'user'
          UNION
@@ -441,6 +494,8 @@ export class AppPlatformService {
          UNION
          SELECT dm.user_id FROM jz_department_members dm
            JOIN g ON g.target_type = 'department' AND dm.department_id = g.target_id
+         UNION
+         SELECT dm.user_id FROM jz_department_members dm JOIN org_units o ON o.id = dm.department_id
        )
        SELECT u.id FROM holders h JOIN jz_users u ON u.id = h.user_id
        WHERE u.status <> 'disabled'
@@ -478,15 +533,31 @@ export class AppPlatformService {
     const { userIds, truncated, query: q } = await listOrgUsers(this.db, query);
     await this.audit().log(caller, 'host_list_org_users', null, {
       userIds: q.userIds.length, roleIds: q.roleIds, positions: q.positions.length,
-      departments: q.departments.map(d => d.id), within: q.within?.ids ?? null, among: q.among?.length ?? null, count: userIds.length, truncated,
+      departments: q.departments.map(d => d.id), ...(q.orgs.length ? { orgs: q.orgs } : {}), within: q.within?.ids ?? null, among: q.among?.length ?? null, count: userIds.length, truncated,
     });
     return { userIds, truncated };
   }
 
-  private async listUserManagerChains(caller: string, userIds: string[], depth: number): Promise<Record<string, string[][]>> {
-    const out = await managerChains(this.db, userIds, depth);
+  private async listUserManagerChains(caller: string, userIds: string[], depth: number, opts?: ManagerChainOptions): Promise<Record<string, string[][]>> {
+    const out = await managerChains(this.db, userIds, depth, opts);
     await this.audit().log(caller, 'host_list_user_manager_chains', null, {
       count: Object.keys(out).length, depth, found: Object.values(out).filter(l => l.length).length,
+      ...(opts?.positionIds ? { positionIds: Object.keys(opts.positionIds).length } : {}),
+    });
+    return out;
+  }
+
+  /** 组织架构重构 T5：组织树与任职（只读）；审计记规模 */
+  private async getOrgTree(caller: string, opts?: { orgId?: string | null }): Promise<OrgTree> {
+    const tree = await orgTree(this.db, opts ?? {});
+    await this.audit().log(caller, 'host_get_org_tree', null, { orgId: opts?.orgId ?? null, count: tree.items.length, truncated: tree.truncated });
+    return tree;
+  }
+
+  private async listUserAssignments(caller: string, userIds: string[]): Promise<Record<string, Assignment[]>> {
+    const out = await userAssignments(this.db, userIds);
+    await this.audit().log(caller, 'host_list_user_assignments', null, {
+      count: Object.keys(out).length, found: Object.values(out).filter(a => a.length).length,
     });
     return out;
   }

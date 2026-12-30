@@ -12,6 +12,17 @@ export interface AppEntryPanel {
   sortOrder?: number;
   /** P4 移动端声明（manifest panels[].mobile） */
   mobile?: { supported: boolean; entryComponent?: string; layout?: 'full' | 'sheet' };
+  /** 「应用」入口中的分组（manifest panels[].entryGroup，MC20）；没有时在应用的默认块中 */
+  group?: string;
+}
+/** 「应用」入口中的一块：一个应用的一个分组（MC20） */
+export interface AppEntryBlock {
+  /** React 键：appId 加分组 */
+  key: string;
+  /** 块标题：有分组时为「{应用名}-{分组}」，没有时为应用名 */
+  title: string;
+  group: string | null;
+  panels: AppEntryPanel[];
 }
 
 export interface AppEntryLicense {
@@ -44,6 +55,27 @@ export function appDisplayName(name: AppEntry['name'], appId: string): string {
   return name?.zh || name?.en || appId;
 }
 
+/**
+ * 一个应用的面板按分组分块（MC20）：面板保持后端排好的顺序；块按其中第一个面板的位置排列；
+ * 没有分组的面板在标题为应用名的块中。没有任何分组时只有一块（与原来相同）
+ */
+export function appEntryBlocks(app: AppEntry): AppEntryBlock[] {
+  const name = appDisplayName(app.name, app.appId);
+  const blocks: AppEntryBlock[] = [];
+  const byGroup = new Map<string, AppEntryBlock>();
+  for (const p of app.entryPanels) {
+    const group = typeof p.group === 'string' && p.group.trim() ? p.group.trim() : null;
+    const k = group ?? '';
+    let block = byGroup.get(k);
+    if (!block) {
+      block = { key: `${app.appId}\u0000${k}`, title: group ? `${name}-${group}` : name, group, panels: [] };
+      byGroup.set(k, block);
+      blocks.push(block);
+    }
+    block.panels.push(p);
+  }
+  return blocks;
+}
 export function appEntryDescription(app: AppEntry, locale: string): string | undefined {
   const lang = langOf(locale);
   return app.description?.[lang] || app.description?.zh || app.description?.en || undefined;

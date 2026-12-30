@@ -4,6 +4,7 @@ import { Public } from '../platform/auth/public.decorator';
 import { Audit } from '../common/audit.interceptor';
 
 import { DbService } from '../db/db.service';
+import { OrgService } from '../platform/org/org.service';
 import * as crypto from 'crypto';
 
 @Controller('api')
@@ -11,6 +12,7 @@ export class UserController {
   constructor(
     private readonly userService: UserService,
     private readonly db: DbService,
+    private readonly org: OrgService,
   ) {}
 
   // ===== Auth =====
@@ -174,6 +176,9 @@ export class UserController {
 
   // ===== Departments =====
 
+  // 旧接口（组织架构重构 T3）：读写同一张表，经 OrgService 检查上级与环；新代码用 /api/org/*。
+  // 不带上级新建部门时挂到默认组织下；把部门改为"没有上级"时挂到它所在组织的根下；删除有下级或岗位的节点时 409。
+
   @Get('departments')
   async listDepartments(@Req() req: any) {
     this.requirePermission(req, 'cfg:users');
@@ -182,29 +187,31 @@ export class UserController {
   }
 
   @Post('departments')
-  async createDepartment(@Req() req: any, @Body() body: { name: string; slug: string; parent_id?: string; head_user_id?: string }) {
+  async createDepartment(@Req() req: any, @Body() body: { name: string; slug?: string; parent_id?: string; head_user_id?: string }) {
     this.requirePermission(req, 'cfg:users');
-    const id = crypto.randomUUID();
-    await this.db.query(
-      'INSERT INTO jz_departments (id, name, slug, parent_id, head_user_id) VALUES ($1, $2, $3, $4, $5)',
-      [id, body.name, body.slug, body.parent_id || null, body.head_user_id || null],
-    );
-    const { rows } = await this.db.query('SELECT * FROM jz_departments WHERE id = $1', [id]);
+    const parentId = body?.parent_id || (await this.org.getDefaultOrgId());
+    const unit = await this.org.createUnit({
+      kind: 'dept', parentId, name: body?.name, slug: body?.slug || null, headUserId: body?.head_user_id || null,
+    });
+    const { rows } = await this.db.query('SELECT * FROM jz_departments WHERE id = $1', [unit.id]);
     return rows[0];
   }
 
   @Put('departments/:id')
   async updateDepartment(@Req() req: any, @Param('id') id: string, @Body() body: any) {
     this.requirePermission(req, 'cfg:users');
-    const fields: string[] = [];
-    const values: any[] = [];
-    let idx = 1;
-    for (const key of ['name', 'slug', 'parent_id', 'head_user_id', 'sort_order']) {
-      if (body[key] !== undefined) { fields.push(`${key} = $${idx}`); values.push(body[key] || null); idx++; }
+    const b = body ?? {};
+    const patch: Record<string, unknown> = {};
+    if (b.name !== undefined) patch.name = b.name;
+    if (b.slug !== undefined) patch.slug = b.slug || null;
+    if (b.head_user_id !== undefined) patch.headUserId = b.head_user_id || null;
+    if (b.sort_order !== undefined) patch.sortOrder = b.sort_order === null || b.sort_order === '' ? 0 : Number(b.sort_order);
+    if (b.parent_id !== undefined) {
+      const unit = await this.org.getUnit(id);
+      patch.parentId = b.parent_id || (unit.kind === 'dept' ? unit.orgId : null);
     }
-    if (fields.length === 0) return { updated: false };
-    values.push(id);
-    await this.db.query(`UPDATE jz_departments SET ${fields.join(', ')} WHERE id = $${idx}`, values);
+    if (Object.keys(patch).length === 0) return { updated: false };
+    await this.org.updateUnit(id, patch);
     const { rows } = await this.db.query('SELECT * FROM jz_departments WHERE id = $1', [id]);
     return rows[0];
   }
@@ -212,7 +219,7 @@ export class UserController {
   @Delete('departments/:id')
   async deleteDepartment(@Req() req: any, @Param('id') id: string) {
     this.requirePermission(req, 'cfg:users');
-    await this.db.query('DELETE FROM jz_departments WHERE id = $1', [id]);
+    await this.org.deleteUnit(id);
     return { deleted: true };
   }
 
@@ -230,18 +237,16 @@ export class UserController {
   @Post('departments/:id/members')
   async addDeptMember(@Req() req: any, @Param('id') id: string, @Body() body: { user_id: string; role?: string }) {
     this.requirePermission(req, 'cfg:users');
-    const mid = crypto.randomUUID();
-    await this.db.query(
-      'INSERT INTO jz_department_members (id, department_id, user_id, role) VALUES ($1, $2, $3, $4)',
-      [mid, id, body.user_id, body.role || 'member'],
-    );
-    return { id: mid, department_id: id, user_id: body.user_id, role: body.role || 'member' };
+    const role = body?.role || 'member';
+    const { id: mid } = await this.org.addMember(id, body?.user_id, role);
+    return { id: mid, department_id: id, user_id: body.user_id, role };
   }
 
   @Delete('departments/:deptId/members/:memberId')
   async removeDeptMember(@Req() req: any, @Param('deptId') deptId: string, @Param('memberId') memberId: string) {
     this.requirePermission(req, 'cfg:users');
-    await this.db.query('DELETE FROM jz_department_members WHERE id = $1 AND department_id = $2', [memberId, deptId]);
+    // 仍任该部门岗位的，移除后保留一行任职派生的成员
+    await this.org.removeMember(deptId, memberId);
     return { deleted: true };
   }
 

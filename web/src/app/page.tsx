@@ -40,7 +40,7 @@ import { useChat } from '@/hooks/useChat';
 import { useAuth } from '@/hooks/useAuth';
 import { useSidebar } from '@/hooks/useSidebar';
 import { useShortcuts } from '@/hooks/useShortcuts';
-import { processPanelMessages } from '@/lib/panel-message-registry';
+import { processPanelMessages, takePanelOpenRequest } from '@/lib/panel-message-registry';
 import { disconnectSocket } from '@/lib/socket';
 import { useI18n, LOCALES } from '@/i18n';
 import { useMessageDisplay } from '@/hooks/useMessageDisplay';
@@ -51,7 +51,7 @@ import { getMainUrl } from '@/lib/env';
 const MAIN_URL = getMainUrl();
 
 export default function Home() {
-  const { user, token, loading: authLoading, login, logout, isAdmin, getRoleName } = useAuth();
+  const { user, token, loading: authLoading, login, loginWithDingTalk, logout, isAdmin, getRoleName } = useAuth();
   const [setupPhase, setSetupPhase] = useState<'loading' | 'pending' | 'registered' | 'complete'>('loading');
   const [needsGuidedConfig, setNeedsGuidedConfig] = useState(false);
   const [companyName, setCompanyName] = useState('');
@@ -275,7 +275,8 @@ export default function Home() {
   // 面板绑定了智能体（DB agent_id 列）则随激活切换（需求4）。
   // 界面微调 2026-12-06：切到另一个面板时，绑定了智能体的为分栏（对话框停靠在右侧，原来的方式），
   // 没有绑定的为最大化（对话框收起为图标）；再点当前面板不改布局，用户用 ⛶/◧ 切换的照旧
-  const activatePanel = useCallback((id: string) => {
+  // opts.keepAgent（MC22）：智能体要求打开面板、当前对话的智能体不是面板绑定的（如主智能体委派给配置助手）时，只打开面板，不切换智能体
+  const activatePanel = useCallback((id: string, opts?: { keepAgent?: boolean }) => {
     setOpenPanels(prev => prev.includes(id) ? prev : [...prev, id]);
     const panel = sidebarPanels.find(p => p.id === id);
     if (id !== activePanelId) {
@@ -284,11 +285,20 @@ export default function Home() {
     }
     setActivePanelId(id);
     const agentId = panel?.agentId;
-    if (agentId) {
+    if (agentId && !opts?.keepAgent) {
       setActiveAgent(agentId);
       setChatStarted(true);
     }
   }, [sidebarPanels, activePanelId]);
+  // MC22（72 T-P-32）：面板绑定的智能体发来 metadata.open 的面板消息时切到该面板（每条一次；会话历史中的旧消息不切换）。
+  // 当前对话的智能体不是它时（主智能体委派给配置助手）只打开面板，对话留在原来的智能体
+  const panelOpenSeenRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (isMobile) return;
+    const req = takePanelOpenRequest(messages, sidebarPanels, panelOpenSeenRef.current);
+    if (req && req.panelId !== activePanelId) activatePanel(req.panelId, { keepAgent: req.source !== activeAgent });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, sidebarPanels, isMobile]);
 
   // 关闭单个面板：关的是激活 tab 时激活其右侧邻居（无右侧则左侧）；
   // 全部关完回全屏对话页——保留当前对话与智能体（需求3）
@@ -677,7 +687,7 @@ export default function Home() {
       if (data.companyName) setCompanyName(data.companyName);
     }).catch(() => {});
   }} />;
-  if (!user) return <LoginPage onLogin={login} />;
+  if (!user) return <LoginPage onLogin={login} onDingTalk={loginWithDingTalk} />;
   if (!forcePwDone && user.passwordChanged === false) return <ForcePasswordChange userId={user.id} token={token!} onComplete={() => setForcePwDone(true)} />;
 
   const isAside = activePanelId !== null && !expanded;

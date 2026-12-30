@@ -50,7 +50,7 @@ export class KbAccessService {
            OR (grantee_type = 'role'
                AND grantee_id = (SELECT role_id FROM jz_users WHERE id = $1))
            OR (grantee_type = 'department'
-               AND grantee_id IN (SELECT department_id FROM jz_department_members WHERE user_id = $1))
+               AND grantee_id IN (SELECT jz_user_unit_ids($1)))
            OR (grantee_type = 'workgroup'
                AND grantee_id IN (SELECT workgroup_id FROM jz_workgroup_members WHERE user_id = $1))
         GROUP BY category_id
@@ -91,7 +91,7 @@ export class KbAccessService {
         FROM jz_kb_category_access
         WHERE (grantee_type = 'user' AND grantee_id = $1)
            OR (grantee_type = 'department'
-               AND grantee_id IN (SELECT department_id FROM jz_department_members WHERE user_id = $1))
+               AND grantee_id IN (SELECT jz_user_unit_ids($1)))
            OR (grantee_type = 'workgroup'
                AND grantee_id IN (SELECT workgroup_id FROM jz_workgroup_members WHERE user_id = $1))
         UNION ALL

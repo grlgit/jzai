@@ -12,7 +12,7 @@ interface AppRow {
   status?: string;
   licenseReadonlyUntil?: Date | null;
   tags?: string[];
-  manifestPanels?: Array<{ id: string }>;
+  manifestPanels?: Array<{ id: string; entryGroup?: unknown }>;
 }
 
 interface PanelRow {
@@ -257,5 +257,24 @@ describe('getUserSidebar 纳入只读期应用（MC11 / MC12，T-P-19）', () =>
     expect(await ids()).toEqual(['builtin1', 'plain']);
     delete hostRows.es;
     expect(await ids()).toEqual(['builtin1', 'plain']);
+  });
+});
+
+// T-P-28-C02（MC20）：面板带 manifest 的 entryGroup（group）；没有、空白或不是文本时不带
+describe('PanelService.getUserAppEntries 的分组（MC20 / T-P-28）', () => {
+  it('面板带 manifest panels[].entryGroup，去掉首尾空白；没有分组的面板不带 group', async () => {
+    const { entries } = setup(
+      [{ appId: 'esapp.user.tt', manifestPanels: [{ id: 'u1F1', entryGroup: '基础数据' }, { id: 'u1F2' }, { id: 'u1PT', entryGroup: ' 系统通用 ' }, { id: 'u1X', entryGroup: 3 }, { id: 'u1Y', entryGroup: '  ' }] }],
+      ['u1F1', 'u1F2', 'u1PT', 'u1X', 'u1Y'].map(id => ({ id, app: 'esapp.user.tt' })),
+    );
+    const cards = await entries('admin', ['sys:admin']);
+    expect(cards[0].entryPanels.map(p => [p.id, p.group])).toEqual([
+      ['u1F1', '基础数据'],
+      ['u1F2', undefined],
+      ['u1PT', '系统通用'],
+      ['u1X', undefined],
+      ['u1Y', undefined],
+    ]);
+    expect(Object.prototype.hasOwnProperty.call(cards[0].entryPanels[1], 'group')).toBe(false);
   });
 });

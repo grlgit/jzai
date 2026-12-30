@@ -9,6 +9,7 @@ import { useSidebar } from '@/hooks/useSidebar';
 import { useMessageDisplay } from '@/hooks/useMessageDisplay';
 import OemConsolePanel from '@/components/OemConsolePanel';
 import DevMcpCard from '@/components/DevMcpCard';
+import DingTalkSsoCard from '@/components/DingTalkSsoCard';
 import TemporalStatusCard from '@/components/TemporalStatusCard';
 import { useAuth } from '@/hooks/useAuth';
 import GrantEditor from '@/components/authz/GrantEditor';
@@ -52,7 +53,7 @@ export default function SettingsPanel() {
   // Note: 'credentials' tab is hidden from the tab bar but still rendered for backward compatibility
   const [toolsSubTab, setToolsSubTab] = useState<'builtin' | 'custom' | 'mcp' | 'email'>('builtin');
   const [generalSubTab, setGeneralSubTab] = useState<'msgDisplay' | 'license' | 'system' | 'shortcuts'>('msgDisplay');
-  const [oemSubTab, setOemSubTab] = useState<'devMcp' | 'oem'>('devMcp');
+  const [oemSubTab, setOemSubTab] = useState<'devMcp' | 'dingtalk' | 'oem'>('devMcp');
 
   // Credentials
   const [credSystems, setCredSystems] = useState<Record<string, Record<string, string>>>({});
@@ -106,6 +107,8 @@ export default function SettingsPanel() {
   };
   // T-P-27「角色与权限」：平台权限需 cfg:users，应用权限需 cfg:appPerms，持有其一即可进入
   const canRolePerms = hasCfg('cfg:users') || hasCfg('cfg:appPerms');
+  // 三方扩展的子页签：只有 cfg:sso 时直接为钉钉 SSO
+  const effectiveOemSubTab = !hasCfg('cfg:oem') ? 'dingtalk' : oemSubTab === 'dingtalk' && !hasCfg('cfg:sso') ? 'devMcp' : oemSubTab;
   const { shortcuts, save: saveShortcuts, reset: resetShortcuts } = useShortcuts(token);
   const { panels: sidebarPanels } = useSidebar(token);
   const [editItems, setEditItems] = useState<typeof shortcuts | null>(null);
@@ -406,7 +409,7 @@ export default function SettingsPanel() {
   return (
     <div className="p-6 overflow-y-auto h-full">
       <div className="flex gap-2 mb-6">
-        {([['model', t('settings.models')], ['toolMgmt', '工具管理'], ['timer', '定时任务'], ['credentials', '系统凭证'], ['analytics', '运营分析'], ['oem', '三方扩展'], ['users', '用户与组织'], ['rolePerms', '角色与权限'], ['general', '系统通用'], ['appearance', '系统外观']] as const).filter(([tab]) => tab !== 'credentials' && (tab === 'rolePerms' ? canRolePerms : hasCfg(TAB_PERMS[tab]))).map(([tab, label]) => (
+        {([['model', t('settings.models')], ['toolMgmt', '工具管理'], ['timer', '定时任务'], ['credentials', '系统凭证'], ['analytics', '运营分析'], ['oem', '三方扩展'], ['users', '用户与组织'], ['rolePerms', '角色与权限'], ['general', '系统通用'], ['appearance', '系统外观']] as const).filter(([tab]) => tab !== 'credentials' && (tab === 'rolePerms' ? canRolePerms : tab === 'oem' ? hasCfg('cfg:oem') || hasCfg('cfg:sso') : hasCfg(TAB_PERMS[tab]))).map(([tab, label]) => (
           <button key={tab} onClick={() => {
             setActiveTab(tab);
             if (tab === 'toolMgmt') {
@@ -1379,20 +1382,19 @@ export default function SettingsPanel() {
       {activeTab === 'oem' && (
         <div className="-mx-6 -mb-6 h-[calc(100%-2rem)] overflow-y-auto">
           <div className="px-6 pt-4">
-            {/* Sub-tabs: 开发 MCP / OEM 接入（参考"系统通用"页签布局） */}
+            {/* Sub-tabs（MC21，70 Q31）：应用开发（原「开发 MCP」）/ 钉钉 SSO / OEM 接入；应用开发与 OEM 接入须 cfg:oem，钉钉 SSO 须 cfg:sso */}
             <div className="flex border-b border-gray-200 mb-4">
-              <button onClick={() => setOemSubTab('devMcp')}
-                className={`px-4 py-2 text-xs font-medium border-b-2 transition-colors ${oemSubTab === 'devMcp' ? 'border-indigo-500 text-indigo-600' : 'border-transparent text-gray-400 hover:text-gray-600'}`}>
-                开发 MCP
-              </button>
-              <button onClick={() => setOemSubTab('oem')}
-                className={`px-4 py-2 text-xs font-medium border-b-2 transition-colors ${oemSubTab === 'oem' ? 'border-indigo-500 text-indigo-600' : 'border-transparent text-gray-400 hover:text-gray-600'}`}>
-                OEM 接入
-              </button>
+              {([['devMcp', '应用开发', 'cfg:oem'], ['dingtalk', '钉钉 SSO', 'cfg:sso'], ['oem', 'OEM 接入', 'cfg:oem']] as const).filter(([, , perm]) => hasCfg(perm)).map(([key, text]) => (
+                <button key={key} data-subtab={key} onClick={() => setOemSubTab(key)}
+                  className={`px-4 py-2 text-xs font-medium border-b-2 transition-colors ${effectiveOemSubTab === key ? 'border-indigo-500 text-indigo-600' : 'border-transparent text-gray-400 hover:text-gray-600'}`}>
+                  {text}
+                </button>
+              ))}
             </div>
-            {oemSubTab === 'devMcp' && <DevMcpCard />}
+            {effectiveOemSubTab === 'devMcp' && <DevMcpCard />}
+            {effectiveOemSubTab === 'dingtalk' && <DingTalkSsoCard panels={sidebarPanels.map(p => ({ id: p.id, name: p.name }))} />}
           </div>
-          {oemSubTab === 'oem' && <OemConsolePanel />}
+          {effectiveOemSubTab === 'oem' && <OemConsolePanel />}
         </div>
       )}
 

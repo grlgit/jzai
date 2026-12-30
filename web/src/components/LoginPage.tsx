@@ -2,9 +2,53 @@
 
 import { useState, useEffect, FormEvent } from 'react';
 import { useI18n, LOCALES } from '@/i18n';
-
+import { getMainUrl } from '@/lib/env';
+import { corpIdFromSearch, dingTalkFailureText, isDingTalkEntry, requestDingTalkCode, stripDingTalkParams, type DingTalkStatus } from '@/lib/dingtalk';
 interface LoginPageProps {
   onLogin: (email: string, password: string) => Promise<string | null>;
+  /** 钉钉免登（MC21）：在钉钉中打开免登地址时自动尝试；失败时显示原因，可改用账号登录 */
+  onDingTalk?: (code: string, corpId: string) => Promise<{ reason?: string; message: string } | null>;
+}
+/**
+ * 钉钉中打开时自动免登（MC21；70 §3）：服务端启用了钉钉免登时取免登码并换令牌；成功后去掉地址中的 dd 与 corpId（保留深链），
+ * 由上层按登录后的状态打开面板。返回 state：idle（不尝试）、trying、failed（带说明）
+ */
+function useDingTalkAutoLogin(onDingTalk: LoginPageProps['onDingTalk']): { state: 'idle' | 'trying' | 'failed'; message: string } {
+  const [s, setS] = useState<{ state: 'idle' | 'trying' | 'failed'; message: string }>({ state: 'idle', message: '' });
+  useEffect(() => {
+    if (!onDingTalk || typeof window === 'undefined') return;
+    const search = window.location.search;
+    if (!isDingTalkEntry(search, navigator.userAgent)) return;
+    try {
+      if (sessionStorage.getItem('jz_dingtalk_skip') === '1') return;
+    } catch { /* ignore */ }
+    let cancelled = false;
+    (async () => {
+      const status: DingTalkStatus | null = await fetch(`${getMainUrl()}/api/auth/dingtalk/status`).then(r => (r.ok ? r.json() : null)).catch(() => null);
+      if (cancelled || !status?.enabled) return;
+      const corpId = corpIdFromSearch(search) ?? status.corpId;
+      if (!corpId) return;
+      // 取到服务端状态之后才开始免登
+      setS({ state: 'trying', message: '' });
+      try {
+        const code = await requestDingTalkCode(corpId);
+        const err = await onDingTalk(code, corpId);
+        if (cancelled) return;
+        if (err) {
+          setS({ state: 'failed', message: dingTalkFailureText(err.reason, err.message) });
+          return;
+        }
+        const next = stripDingTalkParams(window.location.search);
+        window.history.replaceState(window.history.state, '', `${window.location.pathname}${next}${window.location.hash}`);
+      } catch (e) {
+        if (!cancelled) setS({ state: 'failed', message: `钉钉免登失败：${e instanceof Error ? e.message : String(e)}` });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [onDingTalk]);
+  return s;
 }
 
 /** 现代 CSS 基线检测：oklch 颜色支持 ≈ Tailwind v4 基线（Chrome/Edge 111+、Safari 16.4+）。
@@ -17,8 +61,9 @@ function detectModernCss(): boolean {
   }
 }
 
-export default function LoginPage({ onLogin }: LoginPageProps) {
+export default function LoginPage({ onLogin, onDingTalk }: LoginPageProps) {
   const { t, locale, setLocale } = useI18n();
+  const dingTalk = useDingTalkAutoLogin(onDingTalk);
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -40,8 +85,20 @@ export default function LoginPage({ onLogin }: LoginPageProps) {
     setLoading(false);
   };
 
+  if (dingTalk.state === 'trying') {
+    return (
+      <div className="h-full flex items-center justify-center bg-white text-sm text-gray-500" data-testid="dingtalk-login">
+        正在用钉钉登录…
+      </div>
+    );
+  }
   return (
     <div className="h-full flex bg-white">
+      {dingTalk.state === 'failed' && (
+        <div data-testid="dingtalk-login-failed" style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9998, background: '#fef3c7', color: '#92400e', padding: '10px 16px', fontSize: 13, textAlign: 'center' }}>
+          {dingTalk.message}。可以用账号与密码登录。
+        </div>
+      )}
       {/* 过旧浏览器警告：必须用内联样式——老内核上 Tailwind 工具类已整体失效，横幅自身不能依赖它们 */}
       {outdatedBrowser && (
         <div style={{

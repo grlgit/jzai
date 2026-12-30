@@ -192,7 +192,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       sessionId?: string;
       content: string;
       attachments?: { filePath: string; fileName: string }[];
-      pageContext?: { panel?: string; title?: string; nav?: string; url?: string; labels?: string[] };
+      pageContext?: { panel?: string; title?: string; nav?: string; url?: string; labels?: string[]; panelContext?: unknown };
       forceNewSession?: boolean;  // 用户显式"新建会话"：跳过最近会话复用，强制开新会话
     },
   ) {

@@ -65,7 +65,8 @@ describe('ResourceGrantService', () => {
     expect(q.sql).toContain("g.target_type='user'");
     expect(q.sql).toContain("g.target_type='role'");
     expect(q.sql).toContain("g.target_type='department'");
-    expect(q.sql).toContain('jz_department_members');
+    // 部门授权经 jz_user_unit_ids（直属节点与组织祖先，组织架构重构 T4）
+    expect(q.sql).toContain('jz_user_unit_ids($3)');
     // 参数：userId / roleIds / sub 集合 / departmentIds
     expect(q.params[2]).toBe('u1');
     expect(q.params[3]).toEqual(['user']);

@@ -18,7 +18,7 @@ function makeController(opts: { meUserId?: string | null }) {
     hasPermission: jest.fn(() => false), // 无 cfg:users
     updateUser: jest.fn(async (id: string, body: any) => ({ id, body })),
   } as unknown as UserService;
-  const ctrl = new UserController(userService, {} as any);
+  const ctrl = new UserController(userService, {} as any, {} as any);
   const req = { headers: { authorization: 'Bearer fake' }, ip: '127.0.0.1' };
   return { ctrl, req, userService };
 }

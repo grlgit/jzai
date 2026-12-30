@@ -57,7 +57,7 @@ export const ALL_PERMISSIONS = [
   'cw:view', 'cw:manage', 'cw:build',
   'dash:view', 'dash:view_all',
   // 设置面板分签权限（搭配 nav:settings 入口使用）
-  'cfg:users', 'cfg:model', 'cfg:tools', 'cfg:timer', 'cfg:analytics', 'cfg:oem', 'cfg:appPerms', 'cfg:general', 'cfg:appearance',
+  'cfg:users', 'cfg:model', 'cfg:tools', 'cfg:timer', 'cfg:analytics', 'cfg:oem', 'cfg:appPerms', 'cfg:general', 'cfg:appearance', 'cfg:sso',
   // 一级菜单导航权限（可单独授予/收回；存量角色由迁移 051 补齐原可见项，行为不变）
   'nav:skills', 'nav:connectors', 'nav:agents', 'nav:apps', 'nav:dashboard', 'nav:settings',
   'sys:admin',
@@ -72,7 +72,7 @@ export const ALL_PERMISSIONS = [
 export const EDITABLE_PERMISSIONS = [
   'cw:view', 'cw:manage', 'cw:build',
   'nav:dashboard', 'nav:connectors', 'nav:skills', 'nav:agents', 'nav:apps', 'nav:settings',
-  'cfg:users', 'cfg:model', 'cfg:tools', 'cfg:timer', 'cfg:analytics', 'cfg:oem', 'cfg:appPerms', 'cfg:general', 'cfg:appearance',
+  'cfg:users', 'cfg:model', 'cfg:tools', 'cfg:timer', 'cfg:analytics', 'cfg:oem', 'cfg:appPerms', 'cfg:general', 'cfg:appearance', 'cfg:sso',
 ] as const;
 
 /** 所有角色的必需权限：不作为授权项展示，创建/更新角色时自动附带，保证基础功能可用 */
@@ -267,7 +267,7 @@ export class UserService implements OnModuleInit {
       'nav:dashboard': '查看数据仪表入口', 'nav:connectors': '查看连接入口', 'nav:skills': '查看技能入口',
       'nav:agents': '查看智能体入口', 'nav:apps': '查看应用入口', 'nav:settings': '进入设置面板',
       'cfg:users': '用户与组织', 'cfg:model': '模型', 'cfg:tools': '工具管理', 'cfg:timer': '定时任务',
-      'cfg:analytics': '运营分析', 'cfg:oem': '三方扩展', 'cfg:appPerms': '应用权限', 'cfg:general': '系统通用', 'cfg:appearance': '系统外观',
+      'cfg:analytics': '运营分析', 'cfg:oem': '三方扩展', 'cfg:appPerms': '应用权限', 'cfg:general': '系统通用', 'cfg:appearance': '系统外观', 'cfg:sso': '钉钉 SSO',
     };
     return EDITABLE_PERMISSIONS.map(p => ({ id: p, module: p.split(':')[0], action: p.split(':')[1], label: labels[p] || p }));
   }
@@ -300,12 +300,18 @@ export class UserService implements OnModuleInit {
     // MC19：集成账号只用于应用开放接口的凭据调用，不能登录
     if (user.is_integration) throw new Error('集成账号不能登录');
     if (!await bcrypt.compare(password, user.password)) throw new Error('密码错误');
-
-    await this.db.query('UPDATE jz_users SET last_login_at=NOW() WHERE id=$1', [user.id]);
-    const role = await this.getRole(user.role_id);
-    const accessToken = this.signAccessToken(user, role);
-    const refreshToken = await this.createRefreshToken(user.id, user.role_id);
-    return { token: accessToken, accessToken, refreshToken, user: await this.mapUser(user), passwordChanged: user.password_changed !== false };
+    return this.issueSession(user);
+  }
+  /**
+   * 签发登录会话（口令登录与钉钉免登共用，MC21）：记最近登录时间，签发访问令牌与刷新令牌。
+   * row 为 jz_users 的一行；调用方已核对账号可以登录（未停用、不是集成账号）
+   */
+  async issueSession(row: any): Promise<{ token: string; accessToken: string; refreshToken: string; user: UserPublic; passwordChanged: boolean }> {
+    await this.db.query('UPDATE jz_users SET last_login_at=NOW() WHERE id=$1', [row.id]);
+    const role = await this.getRole(row.role_id);
+    const accessToken = this.signAccessToken(row, role);
+    const refreshToken = await this.createRefreshToken(row.id, row.role_id);
+    return { token: accessToken, accessToken, refreshToken, user: await this.mapUser(row), passwordChanged: row.password_changed !== false };
   }
 
   /** Sign a short-lived access token (2h) */
@@ -483,6 +489,8 @@ export class UserService implements OnModuleInit {
       ['jz_kb_category_access', "DELETE FROM jz_kb_category_access WHERE grantee_type='user' AND grantee_id=$1"],
       ['jz_user_sidebar', 'DELETE FROM jz_user_sidebar WHERE user_id=$1'],
       ['jz_department_members', 'DELETE FROM jz_department_members WHERE user_id=$1'],
+      // 任职（061，表上已 ON DELETE CASCADE；显式列出，删除清单与表一一对应）
+      ['jz_position_members', 'DELETE FROM jz_position_members WHERE user_id=$1'],
       ['jz_workgroup_members', 'DELETE FROM jz_workgroup_members WHERE user_id=$1'],
     ];
     for (const [table, sql] of statements) {
@@ -598,17 +606,12 @@ export class UserService implements OnModuleInit {
       }
 
       // 3. 更新jz_user_profiles表（扩展字段）
-      if (updates.phone || updates.department || updates.position || updates.preferences) {
+      // 部门与岗位由管理员在组织架构的任职中维护，资料中的这两列是主岗回写的展示值，本人不能改（组织架构重构 T2，设计 §3.7）
+      if (updates.phone || updates.preferences) {
         const profileUpdates: string[] = [];
 
         if (updates.phone !== undefined) {
           profileUpdates.push('phone = EXCLUDED.phone');
-        }
-        if (updates.department !== undefined) {
-          profileUpdates.push('department = EXCLUDED.department');
-        }
-        if (updates.position !== undefined) {
-          profileUpdates.push('position = EXCLUDED.position');
         }
         if (updates.preferences !== undefined) {
           profileUpdates.push('preferences = EXCLUDED.preferences');
@@ -624,8 +627,8 @@ export class UserService implements OnModuleInit {
         `, [
           userId,
           updates.phone ?? null,
-          updates.department ?? null,
-          updates.position ?? null,
+          null,
+          null,
           updates.preferences ? JSON.stringify(updates.preferences) : '{}',
         ]);
       }

@@ -48,7 +48,8 @@ export class VaultFS {
     const roleId = role.rows[0]?.role_id;
     if (roleId === 'owner' || roleId === 'admin') return new Set([ADMIN_ALL]);
 
-    const depts = await this.db.query('SELECT department_id FROM jz_department_members WHERE user_id = $1', [userId]);
+    // 直属成员所在的节点及其组织祖先（授权给组织对其下全部部门的成员生效；组织架构重构 T4）
+    const depts = await this.db.query('SELECT x AS department_id FROM jz_user_unit_ids($1) x', [userId]);
     const wgs = await this.db.query('SELECT workgroup_id FROM jz_workgroup_members WHERE user_id = $1', [userId]);
     const deptIds = depts.rows.map((r) => r.department_id);
     const wgIds = wgs.rows.map((r) => r.workgroup_id);

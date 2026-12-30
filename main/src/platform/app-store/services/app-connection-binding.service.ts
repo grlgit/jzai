@@ -423,9 +423,7 @@ export class AppConnectionBindingService {
            OR (g.target_type='role' AND g.target_id = ANY($3::text[]))
            OR (g.target_type='department' AND (
              g.target_id = ANY($4::text[])
-             OR g.target_id IN (
-               SELECT dm.department_id FROM jz_department_members dm WHERE dm.user_id=$2
-             )
+             OR g.target_id IN (SELECT jz_user_unit_ids($2))
            ))
          )`,
       [binding.id, principal.userId, [...principal.roleIds], [...principal.departmentIds]],

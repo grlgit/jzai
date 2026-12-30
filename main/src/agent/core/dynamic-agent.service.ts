@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnModuleInit, Optional, Inject, forwardRef } from '@nestjs/common';
+import { panelContextLine } from './panel-context';
 import type { InvocationPrincipal } from '../../platform/app-store/runtime/invocation-principal';
 import { loadPiAi, loadPiAgent } from '../../pi';
 import type { AgentEvent as PiAgentEvent } from '../../pi';
@@ -235,7 +236,7 @@ export class DynamicAgentService implements OnModuleInit {
 
   async *processMessage(
     agentId: string, sessionId: string, userId: string, content: string,
-    pageContext?: { panel?: string; title?: string; nav?: string; url?: string; labels?: string[]; pdfFileId?: string; oemDataSources?: { mcp_name: string; label?: string; schema_hint?: string }[] },
+    pageContext?: { panel?: string; title?: string; nav?: string; url?: string; labels?: string[]; pdfFileId?: string; oemDataSources?: { mcp_name: string; label?: string; schema_hint?: string }[]; panelContext?: unknown },
     attachments?: { filePath: string; fileName: string }[],
     userEmail?: string,
     principal?: InvocationPrincipal,
@@ -506,6 +507,8 @@ export class DynamicAgentService implements OnModuleInit {
         promptContent += `\n【用户正在查看的PDF文件: ${pageContext.pdfFileId}】\n如需编辑此文件，先调用 get_pdf_structure 查看其区块结构，再用 update_pdf 修改。`;
       }
     }
+    // PLAT-012 / MC22：面板经 sdk.agent.send 带来的结构化上下文（应用、对象、选中的项）
+    if (pageContext?.panelContext) promptContent += panelContextLine(pageContext.panelContext);
     // OEM session: constrain data sourcing to the接入方 bound MCP sources
     if (pageContext?.oemDataSources?.length) {
       const list = pageContext.oemDataSources

@@ -26,7 +26,9 @@ import { AuthzModule } from './platform/authz/authz.module';
 import { SchedulerModule } from './platform/scheduler/scheduler.module';
 import { SystemModule } from './platform/system/system.module';
 import { InboxModule } from './platform/inbox/inbox.module';
+import { SsoModule } from './platform/sso/sso.module';
 import { SandboxModule } from './platform/sandbox/sandbox.module';
+import { OrgModule } from './platform/org/org.module';
 
 // Agent engine
 import { AgentModule } from './agent/agent.module';
@@ -60,7 +62,7 @@ import { AppBootstrapService } from './app-bootstrap.service';
     UserModule, AuthModule, ModelRouterModule, AnalyticsModule,
     EditionModule, SetupModule, UpdateModule, PanelModule, OemModule, EmailModule, AppStoreModule,
     IconLibraryModule,
-    SystemModule, InboxModule, SandboxModule,
+    SystemModule, InboxModule, SandboxModule, SsoModule, OrgModule,
     // Agent engine
     AgentModule, MessageDisplayModule,
     // Capability

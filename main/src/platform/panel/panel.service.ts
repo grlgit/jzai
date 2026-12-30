@@ -34,9 +34,7 @@ const PANEL_GRANT_LATERAL = `-- P1 T1.10：双表判定——旧 jz_app_grants U
                AND (
                  (g.target_type = 'user' AND g.target_id = $1)
                  OR (g.target_type = 'role' AND g.target_id IN (SELECT u.role_id FROM jz_users u WHERE u.id = $1))
-                 OR (g.target_type = 'department' AND g.target_id IN (
-                   SELECT dm.department_id FROM jz_department_members dm WHERE dm.user_id = $1
-                 ))
+                 OR (g.target_type = 'department' AND g.target_id IN (SELECT jz_user_unit_ids($1)))
                )
              UNION ALL
              SELECT rg.level FROM jz_resource_grants rg
@@ -47,9 +45,7 @@ const PANEL_GRANT_LATERAL = `-- P1 T1.10：双表判定——旧 jz_app_grants U
                AND (
                  (rg.target_type = 'user' AND rg.target_id = $1)
                  OR (rg.target_type = 'role' AND rg.target_id IN (SELECT u.role_id FROM jz_users u WHERE u.id = $1))
-                 OR (rg.target_type = 'department' AND rg.target_id IN (
-                   SELECT dm.department_id FROM jz_department_members dm WHERE dm.user_id = $1
-                 ))
+                 OR (rg.target_type = 'department' AND rg.target_id IN (SELECT jz_user_unit_ids($1)))
                )
            ) g2
            LIMIT 1
@@ -76,6 +72,8 @@ export interface AppEntryPanelItem {
   entryComponent: string;
   sortOrder: number;
   mobile?: { supported: boolean; entryComponent?: string; layout?: 'full' | 'sheet' };
+  /** 「应用」入口中的分组（manifest panels[].entryGroup）：同一应用的面板按分组分块显示；没有时为应用的默认块 */
+  group?: string;
 }
 
 /** 「应用」入口里的一个应用卡片（GET /api/app-entries），MC12 */
@@ -251,6 +249,18 @@ export class PanelService implements OnModuleInit {
       }
     }
 
+    // MC22（72 T-P-32）：应用面板绑定别的应用的智能体时，只认本应用与托管宿主（tags 的 hosted-by:X）的智能体，
+    // 其他应用的不带出（打开面板不切换、sdk.agent.send 不送达）；归属未知（内置、未纳管）的照旧
+    const blockedPanels = new Set<string>();
+    for (const r of rows) {
+      if (!r.agentId || !r.sourceAppId || !this.agents) continue;
+      const owner = this.agents.getOwnerAppId(r.agentId);
+      if (owner && owner !== r.sourceAppId && owner !== hostAppIdOf(r.appTags)) {
+        this.logger.warn(`面板 ${r.id}（${r.sourceAppId}）绑定的智能体 ${r.agentId} 属于应用 ${owner}，不带出`);
+        blockedPanels.add(r.id);
+      }
+    }
+    const boundAgent = (r: any): string | undefined => (r.agentId && !hiddenAgents.has(r.agentId) && !blockedPanels.has(r.id) ? r.agentId : undefined);
     return rows
       .filter((r: any) => {
         if (r.category === 'third_party') {
@@ -270,7 +280,7 @@ export class PanelService implements OnModuleInit {
         isBuiltin: r.isBuiltin,
         category: r.category ?? 'builtin',
         sourceAppId: r.sourceAppId ?? undefined,
-        agentId: r.agentId && !hiddenAgents.has(r.agentId) ? r.agentId : undefined,
+        agentId: boundAgent(r),
         uninstallable: !!r.uninstallable,
         nameI18n: r.nameI18n ?? undefined,
         entryComponent: r.entryComponent ?? undefined,
@@ -280,7 +290,7 @@ export class PanelService implements OnModuleInit {
         appVersion: r.appVersion ?? undefined,
         // 配对智能体显示元数据（仅 name/icon，不含 soul/提示词）：
         // 前端在"当前智能体"徽标等处需要显示名，但该智能体可能不在用户可授权列表中（面板配对服务智能体）
-        ...(r.agentId && !hiddenAgents.has(r.agentId) && this.agents?.get(r.agentId)
+        ...(boundAgent(r) && this.agents?.get(r.agentId)
           ? { agentName: this.agents.get(r.agentId)!.name, agentIcon: this.agents.get(r.agentId)!.icon }
           : {}),
       }));
@@ -292,6 +302,7 @@ export class PanelService implements OnModuleInit {
    * - 应用授权有效或在只读期内才返回，只读期内带只读标记；
    * - 托管应用（tags 含 hosted-by:X）随宿主：宿主未安装、不在 active 或只读期内时不返回；宿主只读时带只读标记；
    * - 应用按安装时间排列；面板按 manifest sortOrder 升序，相同时按 manifest 中的先后；
+   * - 面板带 manifest 的 entryGroup（group）：前端把同一应用的面板按分组分块显示（企业套件的用户应用按一级功能的分组挂载）；
    * - 不返回配对智能体：入口只用于显示与打开，打开后切换智能体仍按侧栏数据（侧栏已按智能体可见性处理），
    *   因此不调用侧栏的配对智能体可见性查询。
    */
@@ -314,6 +325,7 @@ export class PanelService implements OnModuleInit {
 
     const cards: AppEntryItem[] = [];
     const panelOrder = new Map<string, number>();
+    const panelGroup = new Map<string, string>();
     for (const a of appRows) {
       const own = states.get(a.appId)!;
       if (own.state === 'expired') continue;
@@ -339,7 +351,11 @@ export class PanelService implements OnModuleInit {
       };
       cards.push(card);
       const manifestPanels: any[] = Array.isArray(a.manifestPanels) ? a.manifestPanels : [];
-      manifestPanels.forEach((mp, i) => { if (mp?.id) panelOrder.set(`${a.appId}\u0000${mp.id}`, i); });
+      manifestPanels.forEach((mp, i) => {
+        if (!mp?.id) return;
+        panelOrder.set(`${a.appId}\u0000${mp.id}`, i);
+        if (typeof mp.entryGroup === 'string' && mp.entryGroup.trim()) panelGroup.set(`${a.appId}\u0000${mp.id}`, mp.entryGroup.trim());
+      });
     }
     if (cards.length === 0) return [];
 
@@ -370,6 +386,7 @@ export class PanelService implements OnModuleInit {
         entryComponent: p.entryComponent,
         sortOrder: Number(p.sortOrder ?? 100),
         ...(mobile ? { mobile } : {}),
+        ...(panelGroup.has(`${p.sourceAppId}\u0000${p.id}`) ? { group: panelGroup.get(`${p.sourceAppId}\u0000${p.id}`) } : {}),
       });
     }
     const indexOf = (appId: string, panelId: string) => panelOrder.get(`${appId}\u0000${panelId}`) ?? Number.MAX_SAFE_INTEGER;
