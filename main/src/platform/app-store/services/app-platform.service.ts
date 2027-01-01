@@ -3,7 +3,7 @@ import { ModuleRef } from '@nestjs/core';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AppManifest } from '../validators/manifest.schema';
+import { AppManifest, PERMISSION_COUNT_MAX } from '../validators/manifest.schema';
 import { AppRegistryService } from './app-registry.service';
 import { AppLogService, AppLogEntry } from './app-log.service';
 import { AppValidatorService } from '../validators/app-validator.service';
@@ -859,7 +859,7 @@ export class AppPlatformService {
       DOWNLOAD_HANDLER_UNKNOWN: 'downloads.handler 须写成 "Class.method"，并列在 backend.controllers[].handlers 中',
       DOWNLOADS_NOT_FIRST_PARTY: 'downloads（公开下载路由）仅首方包可声明，请移除',
       PERM_GROUP_INVALID: 'permissions[].group 只能取 function、operation、scope、field、other（审批与联动调整归 operation），或不写（按 other）',
-      PERM_TOO_MANY: '单个应用最多 500 个权限项：合并同类权限，或把功能拆到多个应用',
+      PERM_TOO_MANY: `单个应用最多 ${PERMISSION_COUNT_MAX} 个权限项：合并同类权限，或把功能拆到多个应用`,
       PERM_MANY: '权限项超过 300 个时设置页难以维护：考虑合并同类权限，或把功能拆到多个应用',
       MCP_EXPOSE_NOT_FIRST_PARTY: 'mcpExposed 仅首方包可声明，请移除',
       RESERVED_APP_ID_NAMESPACE: `${RESERVED_NAMESPACE_LABEL} 为保留命名空间，请改用自己的反向域名 appId（首方应用为 io.jzai.*）`,

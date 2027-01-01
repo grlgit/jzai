@@ -297,5 +297,6 @@ export const PERMISSION_GROUPS = ['function', 'operation', 'scope', 'field', 'ot
 export type PermissionGroup = (typeof PERMISSION_GROUPS)[number];
 
 /** 单个应用的权限项上限（30 §3.10）：超过 300 警告，超过 500 拒绝 */
-export const PERMISSION_COUNT_WARN = 300;
-export const PERMISSION_COUNT_MAX = 500;
+// 2026-12-30（企业套件客户反馈，用户批准改主台）：大应用的权限项较多，超过 500 警告、超过 2000 拒绝（原为 300、500）
+export const PERMISSION_COUNT_WARN = 500;
+export const PERMISSION_COUNT_MAX = 2000;

@@ -58,13 +58,13 @@ describe('manifest permissions group and count（MC12 / T-P-20）', () => {
     expect(parsed.permissions?.[0]).toEqual({ id: 'pt:use', label: { zh: '进入' }, group: 'operation', description: { zh: '说明' } });
   });
 
-  it('warns above 300 permissions and rejects above 500', async () => {
-    expect((await validate(manifest(perms(300)))).warnings).not.toContain('PERM_MANY');
-    const many = await validate(manifest(perms(301)));
+  it('warns above 500 permissions and rejects above 2000', async () => {
+    expect((await validate(manifest(perms(500)))).warnings).not.toContain('PERM_MANY');
+    const many = await validate(manifest(perms(501)));
     expect(many.criticals).toEqual([]);
     expect(many.warnings).toContain('PERM_MANY');
-    expect((await validate(manifest(perms(500)))).criticals).toEqual([]);
-    const tooMany = await validate(manifest(perms(501)));
+    expect((await validate(manifest(perms(2000)))).criticals).toEqual([]);
+    const tooMany = await validate(manifest(perms(2001)));
     expect(tooMany.criticals).toEqual(['PERM_TOO_MANY']);
     expect(tooMany.warnings).not.toContain('PERM_MANY');
   });

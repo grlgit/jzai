@@ -228,7 +228,7 @@ export class AppValidatorService {
           `Permission "${perm.id}" group "${perm.group}" is invalid; group must be one of ${PERMISSION_GROUPS.join(', ')}`);
       }
     }
-    // 30 §3.10：单个应用的权限项超过 300 警告（设置页仍可用但难以维护），超过 500 拒绝
+    // 30 §3.10：单个应用的权限项超过 PERMISSION_COUNT_WARN（500）警告（设置页仍可用但难以维护），超过 PERMISSION_COUNT_MAX（2000）拒绝
     const permCount = manifest.permissions?.length ?? 0;
     if (permCount > PERMISSION_COUNT_MAX) {
       check(4, 'critical', 'PERM_TOO_MANY',
